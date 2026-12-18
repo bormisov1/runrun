@@ -1,7 +1,8 @@
 import type * as Location from 'expo-location';
+import { activeDurationMs, ActiveTime, advanceActiveTime } from './activeTime';
 
 export type Point = { latitude: number; longitude: number; altitude: number | null; timestamp: number; accuracy: number | null; speed: number | null };
-export type Run = { id: string; startedAt: number; endedAt?: number; points: Point[]; archivedAt?: number; source?: { startedAt: number; endedAt: number; points: Point[] } };
+export type Run = { id: string; startedAt: number; endedAt?: number; points: Point[]; archivedAt?: number; activeTime?: ActiveTime; source?: { startedAt: number; endedAt: number; points: Point[]; activeTime?: ActiveTime } };
 export type Stats = { distance: number; seconds: number; avgSpeed: number; currentSpeed: number; maxSpeed: number; ascent: number; descent: number; minAltitude: number | null; maxAltitude: number | null };
 
 export function fromLocation(location: Location.LocationObject): Point {
@@ -26,16 +27,23 @@ export function appendPoint(run: Run, point: Point): Run {
       !Number.isFinite(point.timestamp) || point.timestamp < run.startedAt - 5000 ||
       !Number.isFinite(accuracy) || accuracy < 0 || accuracy > 35) return run;
   const last = run.points.at(-1);
+  let timedRun = run;
+  const recordSpeed = (speed: number) => {
+    if (run.activeTime) timedRun = { ...run,
+      activeTime: advanceActiveTime(run.activeTime, point.timestamp, speed) };
+  };
   if (last) {
     const dt = (point.timestamp - last.timestamp) / 1000;
     const distance = meters(last, point);
     if (dt <= 0 || distance / dt > 8.5) return run;
-    const speed = point.speed != null && point.speed >= 0 && Number.isFinite(point.speed) ? point.speed : null;
+    const reportedSpeed = point.speed != null && point.speed >= 0 && Number.isFinite(point.speed) ? point.speed : null;
+    recordSpeed(reportedSpeed ?? distance / dt);
+    const speed = reportedSpeed;
     const uncertainty = Math.max(accuracy, last.accuracy ?? 15);
     // A stationary phone can wander several metres inside its accuracy radius.
-    if (speed != null && speed < 0.7 && distance < Math.max(15, uncertainty * 2)) return run;
-    if (speed == null && distance < Math.max(5, uncertainty * 0.8)) return run;
-    if (distance < 3) return run;
+    if (speed != null && speed < 0.7 && distance < Math.max(15, uncertainty * 2)) return timedRun;
+    if (speed == null && distance < Math.max(5, uncertainty * 0.8)) return timedRun;
+    if (distance < 3) return timedRun;
 
     // Smooth ordinary fixes, but follow a sustained change in direction quickly.
     // This avoids shaving corners while reducing the side-to-side GPS zigzag.
@@ -55,8 +63,10 @@ export function appendPoint(run: Run, point: Point): Run {
     point = { ...point,
       latitude: last.latitude + (point.latitude - last.latitude) * gain,
       longitude: last.longitude + (point.longitude - last.longitude) * gain };
+  } else {
+    recordSpeed(point.speed != null && point.speed >= 0 && Number.isFinite(point.speed) ? point.speed : 0);
   }
-  return { ...run, points: [...run.points, point] };
+  return { ...timedRun, points: [...timedRun.points, point] };
 }
 
 export function stats(run: Run, now = Date.now()): Stats {
@@ -79,7 +89,9 @@ export function stats(run: Run, now = Date.now()): Stats {
     const speed = segment / ((p.timestamp - points[i - 1].timestamp) / 1000);
     if (Number.isFinite(speed)) maxSpeed = Math.max(maxSpeed, speed);
   }
-  const seconds = Math.max(0, ((run.endedAt ?? now) - run.startedAt) / 1000);
+  const seconds = run.activeTime
+    ? activeDurationMs(run.activeTime, run.startedAt, run.endedAt ?? now) / 1000
+    : Math.max(0, ((run.endedAt ?? now) - run.startedAt) / 1000);
   const recent = points.length > 1 ? points.slice(-2) : [];
   const currentSpeed = recent.length === 2 && now - recent[1].timestamp < 12000
     ? meters(recent[0], recent[1]) / Math.max(1, (recent[1].timestamp - recent[0].timestamp) / 1000) : 0;
@@ -310,6 +322,6 @@ export function cropRun(run: Run, start: number, end: number): Run {
   const last = pointAt(original.points, to);
   if (first && first.timestamp >= from && first.timestamp <= to && points[0]?.timestamp !== first.timestamp) points.unshift(first);
   if (last && last.timestamp >= from && last.timestamp <= to && points.at(-1)?.timestamp !== last.timestamp) points.push(last);
-  return { id: run.id, startedAt: from, endedAt: to, points,
-    source: { startedAt: original.startedAt, endedAt: finish, points: original.points } };
+  return { id: run.id, startedAt: from, endedAt: to, points, activeTime: original.activeTime,
+    source: { startedAt: original.startedAt, endedAt: finish, points: original.points, activeTime: original.activeTime } };
 }

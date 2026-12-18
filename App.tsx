@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, Image, Linking, Modal, Platform, Pressable, ScrollView, StatusBar, Switch, Text, View } from 'react-native';
+import Slider from '@react-native-community/slider';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
@@ -9,7 +10,8 @@ import * as Sharing from 'expo-sharing';
 import Svg, { Circle, Line, Path } from 'react-native-svg';
 import { captureRef } from 'react-native-view-shot';
 import { clock, cropRun, km, pace, originalRun, Point, routePath, Run, stats } from './src/run';
-import { getRecentPoints, isRecentEnabled, setRecentEnabled, addLocations, getActive, getHistory, getArchivedHistory, saveRun, setActive, setRunArchived, startTracking, stopTracking, updateRun } from './src/tracking';
+import { ActiveTimeSettings, createActiveTime, DEFAULT_ACTIVE_TIME_SETTINGS, isAutoPaused } from './src/activeTime';
+import { getRecentPoints, isRecentEnabled, setRecentEnabled, addLocations, getActive, getActiveTimeSettings, setActiveTimeSettings as saveActiveTimeSettings, getHistory, getArchivedHistory, saveRun, setActive, setRunArchived, startTracking, stopTracking, updateRun } from './src/tracking';
 import { recentActivity, RECENT_WINDOW_MS, retainRecentPoints } from './src/recent';
 import { brandPhoto, brandVideo, focusCamera, setCameraExposure } from './src/videoBrand';
 import { c, st } from './src/styles';
@@ -260,6 +262,7 @@ function Camera({ visible, onClose, onError }: { visible: boolean; onClose: () =
 function Main() {
   const [tab, setTab] = useState<Tab>('RUN');
   const [active, setActiveRun] = useState<Run | null>(null);
+  const [activeTimeSettings, setActiveTimeSettingsState] = useState<ActiveTimeSettings>(DEFAULT_ACTIVE_TIME_SETTINGS);
   const [history, setHistory] = useState<Run[]>([]);
   const [archivedHistory, setArchivedHistory] = useState<Run[]>([]);
   const [selected, setSelected] = useState<Run | null>(null);
@@ -289,6 +292,7 @@ function Main() {
   const watch = useRef<Location.LocationSubscription | null>(null);
   const shareRef = useRef<View>(null);
   useEffect(() => { loadDefaultExportStyle().then(id => { setDefaultExportStyle(id); setExportStyle(id); }).catch(e => setError(String(e))); }, []);
+  useEffect(() => { getActiveTimeSettings().then(setActiveTimeSettingsState).catch(e => setError(String(e))); }, []);
   async function ensureForegroundWatch() {
     if (!watch.current) watch.current = await Location.watchPositionAsync({ accuracy: Location.Accuracy.High, distanceInterval: 10 }, loc => { addLocations([loc]).catch(e => setError(String(e))); });
   }
@@ -345,6 +349,13 @@ function Main() {
     } catch (e) { Alert.alert(archived ? 'Could not archive activity' : 'Could not unarchive activity', e instanceof Error ? e.message : String(e)); }
   }
   function closeSettings() { setArchiveOpen(false); setSettingsOpen(false); }
+  async function updateActiveTimeSettings(settings: ActiveTimeSettings) {
+    try {
+      const saved = await saveActiveTimeSettings(settings);
+      setActiveTimeSettingsState(saved);
+      setActiveRun(await getActive());
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save auto-pause settings'); }
+  }
   async function toggleRecent(enabled: boolean) {
     setBusy(true); setError('');
     try {
@@ -414,7 +425,9 @@ function Main() {
     if (allowBackground === null) return;
     setBusy(true); setError('');
     try {
-      const run: Run = { id: String(Date.now()), startedAt: Date.now(), points: [] };
+      const settings = await getActiveTimeSettings();
+      const startedAt = Date.now();
+      const run: Run = { id: String(startedAt), startedAt, points: [], activeTime: createActiveTime(settings, startedAt) };
       await setActive(run);
       const mode = await beginLocation(allowBackground); setTrackingMode(mode);
       setActiveRun(run);
@@ -445,7 +458,7 @@ function Main() {
   }
   return <SafeAreaView style={st.safe} edges={['top', 'bottom']}><StatusBar barStyle="light-content" backgroundColor={c.bg}/><View style={st.topbar}><Brand/><View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}><Pressable accessibilityRole="button" accessibilityLabel="Settings" onPress={() => setSettingsOpen(true)}><Icon name="settings-outline"/></Pressable><Pressable accessibilityRole="link" accessibilityLabel="Privacy policy" onPress={() => Linking.openURL(PRIVACY_URL).catch(() => Alert.alert('Could not open privacy policy', PRIVACY_URL))}><Text style={{ color: c.muted, fontSize: 10, fontWeight: '900', letterSpacing: 1 }}>PRIVACY</Text></Pressable><Pressable style={st.cameraButton} onPress={() => setCameraOpen(true)}><Icon name="camera-outline"/></Pressable></View></View>
     <ScrollView contentContainerStyle={st.content} showsVerticalScrollIndicator={false} scrollEnabled={!historySwiping}>
-      {tab === 'RUN' && <><View style={st.hero}><Text style={st.kicker}>THE ROAD IS YOURS  /  001</Text><Text style={st.heroTitle}>CHASE THE<Text style={{ color: c.lime }}> NEXT</Text>{'\n'}VERSION OF YOU.</Text><Text style={st.heroSub}>Record every stride. Own every mile.</Text></View>{(active?.points.length || (!active && history[0]?.points.length)) ? (() => { const shown = active?.points.length ? active : history[0]; return <RunMap original={shown} selected={shown} time={shown.points.at(-1)!.timestamp} height={226}/>; })() : <Route run={active}/> }<View style={{ height: 24 }}/><Section kicker={active ? 'SESSION IN PROGRESS' : 'READY WHEN YOU ARE'} title={active ? 'Live activity' : 'Your dashboard'} right={<View style={st.gpsBadge}><View style={st.dot}/><Text style={st.gpsText}>{active ? trackingMode === 'background' ? 'GPS ON' : 'GPS · OPEN APP' : 'GPS READY'}</Text></View>}/>{active && current ? <><View style={st.tiles}><Tile label="DISTANCE" value={km(current.distance)} unit="KM" icon="navigate-outline" accent/><Tile label="DURATION" value={clock(current.seconds)} unit="" icon="time-outline"/><Tile label="CURRENT PACE" value={pace(current.currentSpeed)} unit="MIN/KM" icon="speedometer-outline"/><Tile label="ELEVATION GAIN" value={String(Math.round(current.ascent))} unit="M" icon="trending-up-outline"/></View><View style={st.strip}><View><Label>AVG PACE</Label><Text style={st.stripNum}>{pace(current.avgSpeed)} <Text style={st.stripUnit}>MIN/KM</Text></Text></View><View><Label>BEST PACE</Label><Text style={st.stripNum}>{pace(current.maxSpeed)} <Text style={st.stripUnit}>MIN/KM</Text></Text></View><View><Label>DESCENT</Label><Text style={st.stripNum}>{Math.round(current.descent)} <Text style={st.stripUnit}>M</Text></Text></View></View></> : <View style={st.summary}><View><Label>TOTAL DISTANCE</Label><Text style={st.summaryNum}>{km(history.reduce((n, r) => n + stats(r).distance, 0))}<Text style={st.summaryUnit}> KM</Text></Text></View><View style={st.summaryDivider}/><View><Label>RUNS DONE</Label><Text style={st.summaryNum}>{String(history.length).padStart(2, '0')}</Text></View></View>}{recentEnabled && <View style={st.cropCard}><View style={st.cropRow}><Text style={st.cropTitle}>LAST 24 HOURS</Text><Text style={st.cropTime}>{availableRecent.length} POINTS</Text></View><Text style={st.cropHint}>{recentMode === 'background' ? 'Location is recording in the background.' : recentMode === 'foreground' ? 'Recording while RUNRUN is open. Enable background location in device settings for continuous capture.' : 'Allow location access to start recording.'}</Text><Pressable accessibilityRole="button" accessibilityLabel="Create activity from last 24 hours" disabled={availableRecent.length < 2} style={[st.gpxButton, availableRecent.length < 2 && { opacity: 0.45 }]} onPress={openRecent}><Text style={st.gpxText}>CREATE FROM LAST 24 HOURS</Text></Pressable></View>}{!!error && <Text style={st.error}>{error}</Text>}<View style={{ height: 100 }}/></>}
+      {tab === 'RUN' && <><View style={st.hero}><Text style={st.kicker}>THE ROAD IS YOURS  /  001</Text><Text style={st.heroTitle}>CHASE THE<Text style={{ color: c.lime }}> NEXT</Text>{'\n'}VERSION OF YOU.</Text><Text style={st.heroSub}>Record every stride. Own every mile.</Text></View>{(active?.points.length || (!active && history[0]?.points.length)) ? (() => { const shown = active?.points.length ? active : history[0]; return <RunMap original={shown} selected={shown} time={shown.points.at(-1)!.timestamp} height={226}/>; })() : <Route run={active}/> }<View style={{ height: 24 }}/><Section kicker={active ? 'SESSION IN PROGRESS' : 'READY WHEN YOU ARE'} title={active ? 'Live activity' : 'Your dashboard'} right={<View style={st.gpsBadge}><View style={st.dot}/><Text style={st.gpsText}>{active ? isAutoPaused(active.activeTime, now) ? 'AUTO-PAUSED' : trackingMode === 'background' ? 'GPS ON' : 'GPS · OPEN APP' : 'GPS READY'}</Text></View>}/>{active && current ? <><View style={st.tiles}><Tile label="DISTANCE" value={km(current.distance)} unit="KM" icon="navigate-outline" accent/><Tile label={active.activeTime ? 'ACTIVE TIME' : 'DURATION'} value={clock(current.seconds)} unit="" icon="time-outline"/><Tile label="CURRENT PACE" value={pace(current.currentSpeed)} unit="MIN/KM" icon="speedometer-outline"/><Tile label="ELEVATION GAIN" value={String(Math.round(current.ascent))} unit="M" icon="trending-up-outline"/></View><View style={st.strip}><View><Label>AVG PACE</Label><Text style={st.stripNum}>{pace(current.avgSpeed)} <Text style={st.stripUnit}>MIN/KM</Text></Text></View><View><Label>BEST PACE</Label><Text style={st.stripNum}>{pace(current.maxSpeed)} <Text style={st.stripUnit}>MIN/KM</Text></Text></View><View><Label>DESCENT</Label><Text style={st.stripNum}>{Math.round(current.descent)} <Text style={st.stripUnit}>M</Text></Text></View></View></> : <View style={st.summary}><View><Label>TOTAL DISTANCE</Label><Text style={st.summaryNum}>{km(history.reduce((n, r) => n + stats(r).distance, 0))}<Text style={st.summaryUnit}> KM</Text></Text></View><View style={st.summaryDivider}/><View><Label>RUNS DONE</Label><Text style={st.summaryNum}>{String(history.length).padStart(2, '0')}</Text></View></View>}{recentEnabled && <View style={st.cropCard}><View style={st.cropRow}><Text style={st.cropTitle}>LAST 24 HOURS</Text><Text style={st.cropTime}>{availableRecent.length} POINTS</Text></View><Text style={st.cropHint}>{recentMode === 'background' ? 'Location is recording in the background.' : recentMode === 'foreground' ? 'Recording while RUNRUN is open. Enable background location in device settings for continuous capture.' : 'Allow location access to start recording.'}</Text><Pressable accessibilityRole="button" accessibilityLabel="Create activity from last 24 hours" disabled={availableRecent.length < 2} style={[st.gpxButton, availableRecent.length < 2 && { opacity: 0.45 }]} onPress={openRecent}><Text style={st.gpxText}>CREATE FROM LAST 24 HOURS</Text></Pressable></View>}{!!error && <Text style={st.error}>{error}</Text>}<View style={{ height: 100 }}/></>}
       {tab === 'HISTORY' && <><Section kicker="THE WORK YOU PUT IN" title="Run history"/>{history.length ? history.map((r, i) => <ActivityRow key={r.id} run={r} index={history.length - i} onOpen={() => openRun(r)} onArchive={() => changeArchiveState(r.id, true)} onSwipeChange={setHistorySwiping}/>) : <View style={st.empty}><Icon name="footsteps-outline" size={44} color={c.lime}/><Text style={st.emptyTitle}>NO RUNS YET</Text><Text style={st.emptyDetail}>Start your first activity to see it here.</Text></View>}<View style={{ height: 90 }}/></>}
       {tab === 'AWARDS' && <Awards runs={history}/>}
     </ScrollView>
@@ -462,10 +475,18 @@ function Main() {
           </ScrollView>
         </> : <>
         <View style={st.cropRow}><Text style={st.sectionTitle}>SETTINGS</Text><Pressable accessibilityRole="button" accessibilityLabel="Close settings" onPress={closeSettings}><Icon name="close" size={28}/></Pressable></View>
+        <ScrollView contentContainerStyle={{ paddingBottom: 30 }}>
         <View style={[st.cropCard, { marginTop: 30 }]}><View style={st.cropRow}><View style={{ flex: 1, paddingRight: 12 }}><Text style={st.cropTitle}>24-HOUR LOCATION HISTORY</Text><Text style={st.cropHint}>Save your route continuously and create an activity from the last 24 hours. Old points are deleted automatically.</Text></View><Switch accessibilityLabel="24-hour location history" value={recentEnabled} disabled={busy} onValueChange={toggleRecent} trackColor={{ true: c.lime }} thumbColor={c.white}/></View><Text style={st.cropHint}>{recentEnabled ? recentMode === 'background' ? 'Recording in the background' : recentMode === 'foreground' ? 'Recording while RUNRUN is open. Allow background location in device settings for continuous recording.' : 'Waiting for location permission' : 'Off. Recent location data is cleared.'}</Text></View>
+        <View style={[st.cropCard, { marginTop: 0 }]}><View style={st.cropRow}><View style={{ flex: 1, paddingRight: 12 }}><Text style={st.cropTitle}>AUTO-PAUSE · ACTIVE TIME</Text><Text style={st.cropHint}>After the minimum speed stays below the threshold for the selected delay, stopped time is excluded. Moving faster resumes automatically. Set speed to 0 to keep elapsed time.</Text></View></View>
+          <View style={[st.cropRow, { marginTop: 14 }]}><Text style={st.cropBoundary}>MINIMUM SPEED</Text><Text style={st.cropTime}>{(activeTimeSettings.speedThreshold * 3.6).toFixed(1)} KM/H</Text></View>
+          <Slider accessibilityLabel="Auto-pause minimum speed in kilometres per hour" value={activeTimeSettings.speedThreshold * 3.6} minimumValue={0} maximumValue={10} step={0.5} minimumTrackTintColor={c.lime} maximumTrackTintColor={c.line} thumbTintColor={c.white} onValueChange={value => setActiveTimeSettingsState(current => ({ ...current, speedThreshold: value / 3.6 }))} onSlidingComplete={value => updateActiveTimeSettings({ ...activeTimeSettings, speedThreshold: value / 3.6 })}/>
+          <View style={st.cropRow}><Text style={st.cropBoundary}>PAUSE AFTER</Text><Text style={st.cropTime}>{Math.round(activeTimeSettings.minDurationMs / 1000)} SEC</Text></View>
+          <Slider accessibilityLabel="Auto-pause delay in seconds" value={activeTimeSettings.minDurationMs / 1000} minimumValue={5} maximumValue={60} step={5} minimumTrackTintColor={c.lime} maximumTrackTintColor={c.line} thumbTintColor={c.white} onValueChange={value => setActiveTimeSettingsState(current => ({ ...current, minDurationMs: value * 1000 }))} onSlidingComplete={value => updateActiveTimeSettings({ ...activeTimeSettings, minDurationMs: value * 1000 })}/>
+        </View>
         <Pressable accessibilityRole="button" accessibilityLabel="Choose default export style" onPress={() => setStylePicker('default')} style={st.cropCard}><View style={st.cropRow}><View><Text style={st.cropTitle}>DEFAULT EXPORT STYLE</Text><Text style={st.cropHint}>{findExportStyle(defaultExportStyle).id} / {findExportStyle(defaultExportStyle).name}</Text></View><Icon name="chevron-forward" color={c.lime}/></View></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Archived activities" onPress={() => setArchiveOpen(true)} style={[st.cropCard, { marginTop: 0, marginBottom: 0, paddingVertical: 14 }]}><View style={st.cropRow}><Text style={st.cropTitle}>ARCHIVED ACTIVITIES</Text><View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><Text style={st.cropHint}>{archivedHistory.length}</Text><Icon name="chevron-forward" color={c.muted}/></View></View></Pressable>
         {!!error && <Text style={st.error}>{error}</Text>}
+        </ScrollView>
         </>}
         </>}
       </SafeAreaView></SafeAreaProvider>
