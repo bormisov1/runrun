@@ -4,17 +4,38 @@ import * as TaskManager from 'expo-task-manager';
 import { appendPoint, fromLocation, Point, Run } from './run';
 import { appendRecentPoint, retainRecentPoints } from './recent';
 import { createHistoryStore } from './history';
+import { ActiveTimeSettings, createActiveTime, DEFAULT_ACTIVE_TIME_SETTINGS, normalizeActiveTimeSettings } from './activeTime';
 
 const ACTIVE = 'runrun.active.v1';
 const historyStore = createHistoryStore(AsyncStorage);
 const RECENT = 'runrun.recent.v1';
 const RECENT_ENABLED = 'runrun.recent.enabled.v1';
 export const TASK = 'runrun.location.v1';
+const ACTIVE_TIME_SETTINGS = 'runrun.active-time.settings.v1';
 let pendingLocations: Promise<unknown> = Promise.resolve();
 function withLocationLock<T>(work: () => Promise<T>): Promise<T> {
   const next = pendingLocations.catch(() => {}).then(work);
   pendingLocations = next.catch(() => {});
   return next;
+}
+
+export async function getActiveTimeSettings(): Promise<ActiveTimeSettings> {
+  try {
+    const raw = await AsyncStorage.getItem(ACTIVE_TIME_SETTINGS);
+    return raw ? normalizeActiveTimeSettings(JSON.parse(raw)) : DEFAULT_ACTIVE_TIME_SETTINGS;
+  } catch {
+    return DEFAULT_ACTIVE_TIME_SETTINGS;
+  }
+}
+export async function setActiveTimeSettings(settings: ActiveTimeSettings): Promise<ActiveTimeSettings> {
+  const normalized = normalizeActiveTimeSettings(settings);
+  await withLocationLock(async () => {
+    await AsyncStorage.setItem(ACTIVE_TIME_SETTINGS, JSON.stringify(normalized));
+    const run = await getActive();
+    if (run?.activeTime) await setActive({ ...run,
+      activeTime: { ...run.activeTime, settings: normalized } });
+  });
+  return normalized;
 }
 
 export async function isRecentEnabled(): Promise<boolean> {
@@ -63,9 +84,15 @@ export async function addLocations(locations: Location.LocationObject[]) {
     const raw = enabled ? await AsyncStorage.getItem(RECENT) : null;
     let recent: Point[] = raw ? JSON.parse(raw) : [];
     const now = Date.now();
+    const activeTimeSettings = run ? await getActiveTimeSettings() : null;
     for (const item of [...locations].sort((a, b) => a.timestamp - b.timestamp)) {
       const point = fromLocation(item);
-      if (run) run = appendPoint(run, point);
+      if (run && activeTimeSettings) {
+        run = { ...run, activeTime: run.activeTime
+          ? { ...run.activeTime, settings: activeTimeSettings }
+          : createActiveTime(activeTimeSettings, run.startedAt) };
+        run = appendPoint(run, point);
+      }
       if (enabled) recent = appendRecentPoint(recent, point, now);
     }
     if (run) await setActive(run);
