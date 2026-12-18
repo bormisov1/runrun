@@ -3,12 +3,13 @@ import { Platform, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { Point, Run, pointAt, pointsBetween, routePath } from './run';
 import { c } from './styles';
+import { Coordinate, toMapCoordinate } from './chinaMap';
 
 type Props = { original: Run; selected: Run; time: number; height?: number };
 // react-native-maps uses MapKit on iOS and is available in Expo Go as well as TestFlight.
 const maps: typeof import('react-native-maps') | null = Platform.OS === 'ios' ? require('react-native-maps') : null;
 
-function regionFor(points: Point[]) {
+function regionFor(points: Coordinate[]) {
   let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
   for (const point of points) {
     minLat = Math.min(minLat, point.latitude); maxLat = Math.max(maxLat, point.latitude);
@@ -24,8 +25,8 @@ function regionFor(points: Point[]) {
 
 export const RunMap = React.memo(function RunMap({ original, selected, time, height = 260 }: Props) {
   const base = useMemo(() => original.points.length ? {
-    region: regionFor(original.points),
-    coordinates: original.points.map(p => ({ latitude: p.latitude, longitude: p.longitude })),
+    coordinates: original.points.map(toMapCoordinate),
+    region: regionFor(original.points.map(toMapCoordinate)),
     path: routePath(original.points, 320, height, 24),
   } : null, [original.points, height]);
   if (!original.points.length) return <View style={{ height, backgroundColor: c.panel, borderRadius: 20 }} />;
@@ -41,14 +42,14 @@ export const RunMap = React.memo(function RunMap({ original, selected, time, hei
     </Svg></View>;
   }
   const { default: MapView, Polyline, Marker } = maps;
-  const progressCoordinates = progress.map(p => ({ latitude: p.latitude, longitude: p.longitude }));
+  const progressCoordinates = progress.map(toMapCoordinate);
   return <View style={{ height, borderRadius: 20, overflow: 'hidden', backgroundColor: c.panel }}>
     <MapView style={{ flex: 1 }} region={base!.region} userInterfaceStyle="dark"
       scrollEnabled={false} zoomEnabled={false} rotateEnabled={false} pitchEnabled={false}
       showsCompass={false} showsPointsOfInterests={false}>
       {original.points.length > 1 && <Polyline coordinates={base!.coordinates} strokeColor="#465158" strokeWidth={5} />}
       {progress.length > 1 && <Polyline coordinates={progressCoordinates} strokeColor={c.lime} strokeWidth={5} />}
-      {position && <Marker coordinate={{ latitude: position.latitude, longitude: position.longitude }} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}>
+      {position && <Marker coordinate={toMapCoordinate(position)} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}>
         <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: c.lime, borderColor: c.white, borderWidth: 2 }}/>
       </Marker>}
     </MapView>
